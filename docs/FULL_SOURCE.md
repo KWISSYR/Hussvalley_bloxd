@@ -49,6 +49,12 @@ Use a private test world and back up any existing blocks first. World constructi
 - With two or three players, **H** starts the five-second countdown. Automatic start uses a ten-second lobby delay when enabled in `config.ts`.
 - Test both the multi-file and standalone forms in the actual Bloxd client before publishing. The local mocks are not proof of client compatibility.
 
+### Startup argument hardening
+
+Initialization now avoids two risky API shapes: the combined client-options payload is split into small groups, and large block rectangles are recursively divided into writes of at most 256 blocks. The full `[playerId, options]` argument list is checked against a defensive 1,000-character budget before `setClientOptions` is called. These are implementation safeguards, **not documented Bloxd limits**.
+
+The custom-button payload contains only `id`, `icon`, and `keycode`; the longer descriptions remain in `config.ts` and this guide instead of being sent as button tooltips. Large per-player `setCantChangeBlockRect` registrations are no longer used. The supplied startup screenshot did not include a stack trace, so the exact original failing argument remains unconfirmed. If the error persists, capture the Details/stack trace and test the standalone file separately in a private world.
+
 ## Implemented classic-style rules
 
 These are the rules implemented by this repository, not claims about unpublished official Huss Valley rules.
@@ -78,6 +84,8 @@ The per-Runner win rule and role-swap conversion are explicit implementation cho
 | Touchscreen action button | Revive request | Requires the `touchscreenActionButton` client option, which is set by the code. |
 | **H** | Start or request a round | Also usable through the start mesh's alt action. |
 | **1–7** | Practice gadgets | Costs, durations, and cooldowns are estimates in `config.ts`. |
+
+The button tooltips are intentionally compact to keep the startup API argument small. The complete control guide is above and in `showShopGuide`; no control callback was removed.
 
 ### Alt limitation
 
@@ -133,9 +141,9 @@ The initial construction writes:
 - Arena rectangle `[1000,64,1000]` through `[1031,69,1031]`.
 - Lobby rectangle `[1040,64,1000]` through `[1071,69,1031]`.
 
-Each rectangle receives a floor and four walls. There is no ceiling. The code checks the four corners for `Unloaded` chunks before construction and retries on later ticks. Players are placed after the world is ready.
+Each rectangle receives a floor and four walls. There is no ceiling. The code checks the four corners for `Unloaded` chunks before construction and retries on later ticks. Players are placed after the world is ready. Rectangle construction is split into bounded writes so a large floor is not sent as one 1,024-block API operation.
 
-Player block changes are disabled with `canChange: false`, protected rectangles, and an `onPlayerAttemptChangeBlock` prevention callback. `onWorldAttemptChangeBlock` also prevents non-null player-initiated changes inside the protected rectangles; null-initiated game-code changes are allowed so construction and owner tools can work. Test prevention in the client because some client-predicted actions may not be cancellable perfectly.
+Player block changes are disabled with `canChange: false` and the global `onPlayerAttemptChangeBlock` prevention callback. `onWorldAttemptChangeBlock` also prevents non-null player-initiated changes inside the protected rectangles; null-initiated game-code changes are allowed so construction and owner tools can work. The coordinate checks and callbacks are the protection mechanism; large per-player protection rectangles are not registered. Test prevention in the client because some client-predicted actions may not be cancellable perfectly.
 
 **Back up the world before loading this code.** The map coordinates are intentionally separate from the lobby but are still destructive rectangle writes.
 
@@ -163,12 +171,12 @@ The implementation uses the following documented APIs. “Guarded” means an op
 | `getPlayerIds`, `getEntityName`, `getPosition`, `setPosition` | Player discovery, names, spawns, movement checks | Position/name reads are guarded; teleport failures are logged and state continues. |
 | `getPlayerFacingInfo`, `getVelocity`, `setVelocity` | Camera direction, dash, brake, pushes | Facing fallback and velocity error handling are present. |
 | `getPlayerDbValue`, `setPlayerDbValue`, `getVariation` | Persistent stats | Reads/writes are guarded; numeric strings are accepted; variation is in the key. |
-| `setClientOptions`, `setClientOption` | Movement, inventory restrictions, HUD, buttons, leaderboard schema | UI setup is guarded; if UI options fail, core round logic continues. |
-| `clearInventory`, `setCantChangeBlockRect` | Remove inventory and protect rectangles | Each is guarded. |
+| `setClientOptions`, `setClientOption` | Movement, inventory restrictions, HUD, buttons, leaderboard schema | Options are split and size-checked during setup; individual UI calls are guarded. If UI options fail, core round logic continues. |
+| `clearInventory` | Remove inventory | The call is guarded. |
 | `setHealth`, `setPlayerPose` | Health setup and downed/standing feedback | Failures are logged; poses are optional feedback. |
 | `setTargetedPlayerSettingForEveryone` | Opacity, name colour, leaderboard rows, mesh interaction settings | UI/mesh settings are guarded; cloak is translucency, not guaranteed invisibility. |
 | `getBlock`, `getBlockSolidity` | Chunk readiness and door destination clearance | Unloaded chunks delay construction; unclear destinations reject the door purchase. |
-| `setBlockRect`, `setMaxPlayers` | Arena/lobby construction and matchmaking limits | Construction retries after errors; matchmaking-limit failure is logged. |
+| `setBlockRect`, `setMaxPlayers` | Arena/lobby construction and matchmaking limits | Rectangle writes are split to at most 256 blocks; construction retries after errors and matchmaking-limit failure is logged. |
 | `attemptCreateMeshEntity`, `updateMeshEntity`, `deleteMeshEntity` | Checkpoint/start/shop meshes | Creation/update/delete failures are logged; gameplay continues without those visuals. |
 | `broadcastSound` | Airhorn `carHorn` | Sound failure is caught and does not undo the gadget effect. |
 | `sendMessage`, `api.log` | Instructions and diagnostics | Message/UI errors are guarded; logging is best effort. |
@@ -208,7 +216,7 @@ Additional callback behavior:
 
 Perform these tests in a private world with at least two players. Record the Bloxd client version and any Console errors.
 
-1. **Load and construction:** load each delivery form separately. Confirm no import/runtime errors, the two rectangles, and five requested meshes. Wait for unloaded chunks and confirm construction appears later.
+1. **Load and construction:** load each delivery form separately. Confirm the previous `init` / `Argument too large` error no longer appears, with no import/runtime errors, the two rectangles, and five requested meshes. Wait for unloaded chunks and confirm construction appears later. If it persists, capture the Details/stack trace before changing the defensive budgets.
 2. **Minimum players:** with one player, wait through the lobby delay and press H. Confirm no round starts and the requester sees the minimum-player message.
 3. **Round start:** with two and three players, press H and also test automatic start. Confirm one Chaser, the other players as Runners, correct spawns, and the countdown.
 4. **Momentum and stop:** move and release a movement key to observe coasting under the estimated tuning. Press X and confirm horizontal velocity stops while vertical velocity is preserved. Test Q separately.
@@ -235,8 +243,9 @@ Perform these tests in a private world with at least two players. Record the Blo
 
 - Strict TypeScript checking passed against copied third-party Bloxd declarations with `skipLibCheck`; this is not an official runtime compatibility proof.
 - The TypeScript entry bundled successfully with esbuild.
-- Sixteen mocked gameplay scenario groups passed during development, covering chunk retry, persistence parsing, tagged-lap invalidation, clean-lap wins, conversion, Chaser replacement, movement, gadgets, sound/UI/mesh fallbacks, protection, attack tagging, lateral dash, E revive, and time-limit results. After the final leaderboard and immunity/time-limit edge-case edits, strict TypeScript and the delivered standalone smoke test were rerun successfully.
-- `node tests/standalone-smoke.cjs` passes against the delivered standalone file: 15 callbacks registered, 10 block-rectangle writes, five mesh requests, and leave-save behavior verified.
+- Sixteen mocked gameplay scenario groups passed during earlier development, covering chunk retry, persistence parsing, tagged-lap invalidation, clean-lap wins, conversion, Chaser replacement, movement, gadgets, sound/UI/mesh fallbacks, protection, attack tagging, lateral dash, E revive, and time-limit results. The current startup-hardening revision was additionally checked with strict TypeScript, esbuild, the delivered standalone smoke test, and a no-player mocked initialization check.
+- `node tests/standalone-smoke.cjs` passes against the delivered standalone file: 15 callbacks registered, 16 bounded block-rectangle writes, five mesh requests, all 3,288 unique protected-box blocks preserved, compact client-option arguments, no large protection-rectangle registrations, and leave-save behavior verified.
+- The smoke test was also run against the pre-fix bundle and failed as expected, reporting the old 2,437-character client-options arguments and two 1,024-block floor writes.
 - `node --check standalone/HussValley.classic.js` passes, and the bundle contains no Node/browser/network/storage API references.
 - **No live Bloxd import or in-game runtime validation has been performed.** Complete the manual plan above before calling the implementation client-verified.
 
@@ -459,6 +468,12 @@ export const CONFIG = {
         } as const,
     },
     estimate: {
+        apiSafety: {
+            // Defensive implementation budgets, not published Bloxd limits.
+            // Keep each structured API argument small enough for the engine.
+            maxClientOptionJsonChars: 1000,
+            maxBlockRectBlocks: 256,
+        },
         world: {
             // A private test world is recommended: these rectangles are replaced.
             arenaMin: vec(1000, 64, 1000),
@@ -739,6 +754,7 @@ import type { EntityId, Phase, Vec3 } from "./types";
 
 const WORLD = CONFIG.estimate.world;
 const BLOCKS = CONFIG.verified.blocks;
+const API_SAFETY = CONFIG.estimate.apiSafety;
 
 const arenaMax = addVec(WORLD.arenaMin, vec(
     WORLD.arenaSize[0] - 1,
@@ -812,24 +828,65 @@ export function getStartMeshPosition(): Vec3 {
     return addVec(WORLD.lobbyMin, WORLD.startOffset);
 }
 
+function setBlockRectBounded(minimum: Vec3, maximum: Vec3, blockName: BlockName): void {
+    const low: Vec3 = [
+        Math.min(minimum[0], maximum[0]),
+        Math.min(minimum[1], maximum[1]),
+        Math.min(minimum[2], maximum[2]),
+    ];
+    const high: Vec3 = [
+        Math.max(minimum[0], maximum[0]),
+        Math.max(minimum[1], maximum[1]),
+        Math.max(minimum[2], maximum[2]),
+    ];
+    const lengths: Vec3 = [
+        high[0] - low[0] + 1,
+        high[1] - low[1] + 1,
+        high[2] - low[2] + 1,
+    ];
+    const volume = lengths[0] * lengths[1] * lengths[2];
+    if (volume <= API_SAFETY.maxBlockRectBlocks) {
+        api.setBlockRect(low, high, blockName);
+        return;
+    }
+
+    // Split the longest axis until every individual API write is bounded.
+    // Inclusive endpoints make the two halves tile the original rectangle
+    // exactly, including when a rectangle is only one block thick.
+    let axis = 0;
+    if (lengths[1] > lengths[axis]) {
+        axis = 1;
+    }
+    if (lengths[2] > lengths[axis]) {
+        axis = 2;
+    }
+    const middle = low[axis] + Math.floor((lengths[axis] - 1) / 2);
+    const firstHigh: Vec3 = [high[0], high[1], high[2]];
+    const secondLow: Vec3 = [low[0], low[1], low[2]];
+    firstHigh[axis] = middle;
+    secondLow[axis] = middle + 1;
+    setBlockRectBounded(low, firstHigh, blockName);
+    setBlockRectBounded(secondLow, high, blockName);
+}
+
 function buildProtectedBox(minimum: Vec3, maximum: Vec3, floorBlock: BlockName, wallBlock: BlockName): void {
-    api.setBlockRect(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
-    api.setBlockRect(
+    setBlockRectBounded(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
+    setBlockRectBounded(
         vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
         vec(minimum[0], maximum[1], maximum[2]),
         wallBlock,
     );
-    api.setBlockRect(
+    setBlockRectBounded(
         vec(maximum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
         vec(maximum[0], maximum[1], maximum[2]),
         wallBlock,
     );
-    api.setBlockRect(
+    setBlockRectBounded(
         vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
         vec(maximum[0], maximum[1], minimum[2]),
         wallBlock,
     );
-    api.setBlockRect(
+    setBlockRectBounded(
         vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, maximum[2]),
         vec(maximum[0], maximum[1], maximum[2]),
         wallBlock,
@@ -1041,17 +1098,13 @@ export function removeMeshes(): void {
 ```ts
 import { CONFIG } from "./config";
 import { formatTime } from "./math";
-import {
-    getArenaMax,
-    getArenaMin,
-    getLobbyMax,
-    getLobbyMin,
-} from "./world";
-import type { CustomButton, Phase, PlayerId, PlayerState, Vec3 } from "./types";
+import type { CustomButton, Phase, PlayerId, PlayerState } from "./types";
 
 const RULES = CONFIG.estimate.rules;
 const MOVEMENT = CONFIG.estimate.movement;
 const UI = CONFIG.estimate.ui;
+const API_SAFETY = CONFIG.estimate.apiSafety;
+type ClientOptionsPayload = Parameters<typeof api.setClientOptions>[1];
 let uiErrorLogged = false;
 
 function reportUiError(error: unknown): void {
@@ -1078,76 +1131,78 @@ function makeButtons(): CustomButton[] {
         if (isGadgetButton(button.id) && !CONFIG.estimate.gadgets.enabled) {
             continue;
         }
-        let description = button.description || "";
-        if (isGadgetButton(button.id)) {
-            const gadget = CONFIG.estimate.gadgets[button.id as keyof typeof CONFIG.estimate.gadgets];
-            if (typeof gadget === "object" && "cost" in gadget) {
-                description += " — " + gadget.cost + " practice gems";
-            }
-        }
+        // Descriptions make this array grow beyond a safe engine argument.
+        // Keep the full control guide in config.ts/README instead of sending it
+        // as button tooltips on every player join.
         buttons.push({
             id: button.id,
             icon: button.icon,
             keycode: button.keycode,
-            description,
         });
     }
     return buttons;
 }
 
-function protectRect(playerId: PlayerId, minimum: Vec3, maximum: Vec3): void {
+function setClientOptionsSafely(playerId: PlayerId, options: ClientOptionsPayload): void {
+    let serialized = "";
     try {
-        api.setCantChangeBlockRect(playerId, minimum, maximum);
+        serialized = JSON.stringify([playerId, options]) || "";
+    } catch (error) {
+        reportUiError(error);
+        return;
+    }
+    // This is a defensive implementation budget, not a claimed official limit.
+    // Refuse an unexpectedly large payload before the engine can abort init.
+    if (serialized.length > API_SAFETY.maxClientOptionJsonChars) {
+        reportUiError("client options argument skipped: " + serialized.length + " characters");
+        return;
+    }
+    try {
+        api.setClientOptions(playerId, options);
     } catch (error) {
         reportUiError(error);
     }
 }
 
 export function configurePlayer(playerId: PlayerId): void {
-    try {
-        api.setClientOptions(playerId, {
-            canChange: false,
-            creative: false,
-            canCraft: false,
-            canPickUpItems: false,
-            fallDamage: false,
-            canAltAction: true,
-            useInventory: false,
-            useFullInventory: false,
-            autoRespawn: true,
-            secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
-            useRespawnButton: true,
-            respawnButtonText: "Return to arena",
-            usePlayAgainButton: false,
-            maxHealth: CONFIG.verified.defaultMaxHealth,
-            speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
-            customButtons: makeButtons(),
-            touchscreenActionButton: UI.touchscreenActionText,
-            lobbyLeaderboardInfo: UI.leaderboard,
-            RightInfoText: "",
-            middleTextUpper: "",
-            crosshairText: "",
-        });
-    } catch (error) {
-        reportUiError(error);
-    }
-    try {
-        api.setClientOptions(playerId, {
-            groundFrictionScale: MOVEMENT.groundFrictionScale,
-            airFrictionScale: MOVEMENT.airFrictionScale,
-            airMomentumConservation: MOVEMENT.airMomentumConservation,
-            jumpAmount: MOVEMENT.jumpAmount,
-        });
-    } catch (error) {
-        reportUiError(error);
-    }
+    // Send partial option objects separately so no single argument contains
+    // the buttons, leaderboard schema, and base options together.
+    setClientOptionsSafely(playerId, {
+        canChange: false,
+        creative: false,
+        canCraft: false,
+        canPickUpItems: false,
+        fallDamage: false,
+        canAltAction: true,
+        useInventory: false,
+        useFullInventory: false,
+        autoRespawn: true,
+        secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
+        useRespawnButton: true,
+        respawnButtonText: "Return to arena",
+        usePlayAgainButton: false,
+        maxHealth: CONFIG.verified.defaultMaxHealth,
+        speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
+        touchscreenActionButton: UI.touchscreenActionText,
+        RightInfoText: "",
+        middleTextUpper: "",
+        crosshairText: "",
+    });
+    setClientOptionsSafely(playerId, { customButtons: makeButtons() });
+    setClientOptionsSafely(playerId, { lobbyLeaderboardInfo: UI.leaderboard });
+    setClientOptionsSafely(playerId, {
+        groundFrictionScale: MOVEMENT.groundFrictionScale,
+        airFrictionScale: MOVEMENT.airFrictionScale,
+        airMomentumConservation: MOVEMENT.airMomentumConservation,
+        jumpAmount: MOVEMENT.jumpAmount,
+    });
     try {
         api.clearInventory(playerId);
     } catch (error) {
         reportUiError(error);
     }
-    protectRect(playerId, getArenaMin(), getArenaMax());
-    protectRect(playerId, getLobbyMin(), getLobbyMax());
+    // Protection is enforced by the global attempt-change callbacks in
+    // index.ts/game.ts. Do not register large per-player protection zones here.
 }
 
 export function updateLeaderboardRow(player: PlayerState): void {
@@ -2709,6 +2764,12 @@ initialize();
       }
     },
     estimate: {
+      apiSafety: {
+        // Defensive implementation budgets, not published Bloxd limits.
+        // Keep each structured API argument small enough for the engine.
+        maxClientOptionJsonChars: 1e3,
+        maxBlockRectBlocks: 256
+      },
       world: {
         // A private test world is recommended: these rectangles are replaced.
         arenaMin: vec(1e3, 64, 1e3),
@@ -2962,6 +3023,7 @@ initialize();
   // bloxd/world.ts
   var WORLD = CONFIG.estimate.world;
   var BLOCKS = CONFIG.verified.blocks;
+  var API_SAFETY = CONFIG.estimate.apiSafety;
   var arenaMax = addVec(WORLD.arenaMin, vec(
     WORLD.arenaSize[0] - 1,
     WORLD.arenaSize[1] - 1,
@@ -2984,12 +3046,6 @@ initialize();
   }
   function getArenaMax() {
     return [arenaMax[0], arenaMax[1], arenaMax[2]];
-  }
-  function getLobbyMin() {
-    return [WORLD.lobbyMin[0], WORLD.lobbyMin[1], WORLD.lobbyMin[2]];
-  }
-  function getLobbyMax() {
-    return [lobbyMax[0], lobbyMax[1], lobbyMax[2]];
   }
   function getLobbySpawn() {
     return addVec(WORLD.lobbyMin, WORLD.lobbySpawnOffset);
@@ -3021,24 +3077,60 @@ initialize();
   function getStartMeshPosition() {
     return addVec(WORLD.lobbyMin, WORLD.startOffset);
   }
+  function setBlockRectBounded(minimum, maximum, blockName) {
+    const low = [
+      Math.min(minimum[0], maximum[0]),
+      Math.min(minimum[1], maximum[1]),
+      Math.min(minimum[2], maximum[2])
+    ];
+    const high = [
+      Math.max(minimum[0], maximum[0]),
+      Math.max(minimum[1], maximum[1]),
+      Math.max(minimum[2], maximum[2])
+    ];
+    const lengths = [
+      high[0] - low[0] + 1,
+      high[1] - low[1] + 1,
+      high[2] - low[2] + 1
+    ];
+    const volume = lengths[0] * lengths[1] * lengths[2];
+    if (volume <= API_SAFETY.maxBlockRectBlocks) {
+      api.setBlockRect(low, high, blockName);
+      return;
+    }
+    let axis = 0;
+    if (lengths[1] > lengths[axis]) {
+      axis = 1;
+    }
+    if (lengths[2] > lengths[axis]) {
+      axis = 2;
+    }
+    const middle = low[axis] + Math.floor((lengths[axis] - 1) / 2);
+    const firstHigh = [high[0], high[1], high[2]];
+    const secondLow = [low[0], low[1], low[2]];
+    firstHigh[axis] = middle;
+    secondLow[axis] = middle + 1;
+    setBlockRectBounded(low, firstHigh, blockName);
+    setBlockRectBounded(secondLow, high, blockName);
+  }
   function buildProtectedBox(minimum, maximum, floorBlock, wallBlock) {
-    api.setBlockRect(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
-    api.setBlockRect(
+    setBlockRectBounded(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
+    setBlockRectBounded(
       vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
       vec(minimum[0], maximum[1], maximum[2]),
       wallBlock
     );
-    api.setBlockRect(
+    setBlockRectBounded(
       vec(maximum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
       vec(maximum[0], maximum[1], maximum[2]),
       wallBlock
     );
-    api.setBlockRect(
+    setBlockRectBounded(
       vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
       vec(maximum[0], maximum[1], minimum[2]),
       wallBlock
     );
-    api.setBlockRect(
+    setBlockRectBounded(
       vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, maximum[2]),
       vec(maximum[0], maximum[1], maximum[2]),
       wallBlock
@@ -3224,6 +3316,7 @@ initialize();
   var RULES = CONFIG.estimate.rules;
   var MOVEMENT = CONFIG.estimate.movement;
   var UI = CONFIG.estimate.ui;
+  var API_SAFETY2 = CONFIG.estimate.apiSafety;
   var uiErrorLogged = false;
   function reportUiError(error) {
     if (uiErrorLogged) {
@@ -3246,74 +3339,67 @@ initialize();
       if (isGadgetButton(button.id) && !CONFIG.estimate.gadgets.enabled) {
         continue;
       }
-      let description = button.description || "";
-      if (isGadgetButton(button.id)) {
-        const gadget = CONFIG.estimate.gadgets[button.id];
-        if (typeof gadget === "object" && "cost" in gadget) {
-          description += " \u2014 " + gadget.cost + " practice gems";
-        }
-      }
       buttons.push({
         id: button.id,
         icon: button.icon,
-        keycode: button.keycode,
-        description
+        keycode: button.keycode
       });
     }
     return buttons;
   }
-  function protectRect(playerId, minimum, maximum) {
+  function setClientOptionsSafely(playerId, options) {
+    let serialized = "";
     try {
-      api.setCantChangeBlockRect(playerId, minimum, maximum);
+      serialized = JSON.stringify([playerId, options]) || "";
+    } catch (error) {
+      reportUiError(error);
+      return;
+    }
+    if (serialized.length > API_SAFETY2.maxClientOptionJsonChars) {
+      reportUiError("client options argument skipped: " + serialized.length + " characters");
+      return;
+    }
+    try {
+      api.setClientOptions(playerId, options);
     } catch (error) {
       reportUiError(error);
     }
   }
   function configurePlayer(playerId) {
-    try {
-      api.setClientOptions(playerId, {
-        canChange: false,
-        creative: false,
-        canCraft: false,
-        canPickUpItems: false,
-        fallDamage: false,
-        canAltAction: true,
-        useInventory: false,
-        useFullInventory: false,
-        autoRespawn: true,
-        secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
-        useRespawnButton: true,
-        respawnButtonText: "Return to arena",
-        usePlayAgainButton: false,
-        maxHealth: CONFIG.verified.defaultMaxHealth,
-        speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
-        customButtons: makeButtons(),
-        touchscreenActionButton: UI.touchscreenActionText,
-        lobbyLeaderboardInfo: UI.leaderboard,
-        RightInfoText: "",
-        middleTextUpper: "",
-        crosshairText: ""
-      });
-    } catch (error) {
-      reportUiError(error);
-    }
-    try {
-      api.setClientOptions(playerId, {
-        groundFrictionScale: MOVEMENT.groundFrictionScale,
-        airFrictionScale: MOVEMENT.airFrictionScale,
-        airMomentumConservation: MOVEMENT.airMomentumConservation,
-        jumpAmount: MOVEMENT.jumpAmount
-      });
-    } catch (error) {
-      reportUiError(error);
-    }
+    setClientOptionsSafely(playerId, {
+      canChange: false,
+      creative: false,
+      canCraft: false,
+      canPickUpItems: false,
+      fallDamage: false,
+      canAltAction: true,
+      useInventory: false,
+      useFullInventory: false,
+      autoRespawn: true,
+      secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
+      useRespawnButton: true,
+      respawnButtonText: "Return to arena",
+      usePlayAgainButton: false,
+      maxHealth: CONFIG.verified.defaultMaxHealth,
+      speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
+      touchscreenActionButton: UI.touchscreenActionText,
+      RightInfoText: "",
+      middleTextUpper: "",
+      crosshairText: ""
+    });
+    setClientOptionsSafely(playerId, { customButtons: makeButtons() });
+    setClientOptionsSafely(playerId, { lobbyLeaderboardInfo: UI.leaderboard });
+    setClientOptionsSafely(playerId, {
+      groundFrictionScale: MOVEMENT.groundFrictionScale,
+      airFrictionScale: MOVEMENT.airFrictionScale,
+      airMomentumConservation: MOVEMENT.airMomentumConservation,
+      jumpAmount: MOVEMENT.jumpAmount
+    });
     try {
       api.clearInventory(playerId);
     } catch (error) {
       reportUiError(error);
     }
-    protectRect(playerId, getArenaMin(), getArenaMax());
-    protectRect(playerId, getLobbyMin(), getLobbyMax());
   }
   function updateLeaderboardRow(player) {
     try {
@@ -4573,6 +4659,10 @@ const velocities = new Map(ids.map((id) => [id, [0, 0, 0]]));
 const poses = new Map();
 const db = new Map();
 const calls = { blocks: 0, meshes: 0, saves: 0 };
+const clientOptions = [];
+const blockRects = [];
+const writtenBlocks = new Set();
+let protectedRectCalls = 0;
 let nextMesh = 1;
 
 global.api = {
@@ -4589,16 +4679,33 @@ global.api = {
         calls.saves += 1;
     },
     getVariation: () => "default",
-    setClientOptions: () => {},
+    setClientOptions: (playerId, options) => {
+        clientOptions.push({ playerId, options, argumentSize: JSON.stringify([playerId, options]).length });
+    },
     setClientOption: () => {},
     clearInventory: () => {},
-    setCantChangeBlockRect: () => {},
+    setCantChangeBlockRect: () => {
+        protectedRectCalls += 1;
+    },
     setHealth: () => {},
     setPlayerPose: (id, pose) => poses.set(id, pose),
     setTargetedPlayerSettingForEveryone: () => {},
     log: () => {},
     setMaxPlayers: () => {},
-    setBlockRect: () => { calls.blocks += 1; },
+    setBlockRect: (minimum, maximum, blockName) => {
+        calls.blocks += 1;
+        const low = [0, 1, 2].map((axis) => Math.min(minimum[axis], maximum[axis]));
+        const high = [0, 1, 2].map((axis) => Math.max(minimum[axis], maximum[axis]));
+        const volume = (high[0] - low[0] + 1) * (high[1] - low[1] + 1) * (high[2] - low[2] + 1);
+        blockRects.push({ low, high, volume, blockName });
+        for (let x = low[0]; x <= high[0]; x += 1) {
+            for (let y = low[1]; y <= high[1]; y += 1) {
+                for (let z = low[2]; z <= high[2]; z += 1) {
+                    writtenBlocks.add(x + "," + y + "," + z);
+                }
+            }
+        }
+    },
     attemptCreateMeshEntity: () => {
         calls.meshes += 1;
         return "mesh-" + nextMesh++;
@@ -4638,8 +4745,44 @@ for (const name of callbackNames) {
     assert.equal(typeof globalThis[name], "function", name + " was not registered");
 }
 assert.deepEqual(positions.get("p1"), [1055, 65, 1015]);
-assert.equal(calls.blocks, 10);
+assert.ok(calls.blocks >= 10, "world construction did not run");
 assert.equal(calls.meshes, 5);
+
+// These are defensive test budgets, not claims about a published Bloxd limit.
+// Report both old failure modes together so one cannot hide the other.
+const oversizedClientOptions = clientOptions
+    .filter(({ argumentSize }) => argumentSize > 1000)
+    .map(({ argumentSize }) => argumentSize);
+const oversizedBlockRects = blockRects
+    .filter(({ volume }) => volume > 256)
+    .map(({ volume }) => volume);
+assert.deepEqual(
+    { clientOptions: oversizedClientOptions, blockRects: oversizedBlockRects },
+    { clientOptions: [], blockRects: [] },
+    "oversized API arguments",
+);
+assert.equal(protectedRectCalls, 0, "large per-player protection rectangles must not be registered");
+assert.ok(
+    clientOptions.some(({ options }) => options.canChange === false && options.creative === false),
+    "the critical client restrictions were not sent",
+);
+assert.ok(
+    clientOptions.some(({ options }) => options.lobbyLeaderboardInfo),
+    "the leaderboard schema was not sent",
+);
+const buttonIds = new Set();
+for (const { options } of clientOptions) {
+    for (const button of options.customButtons || []) {
+        buttonIds.add(button.id);
+    }
+}
+assert.deepEqual(Array.from(buttonIds).sort(), [
+    "adrenaline", "airhorn", "brake", "cloak", "dagger", "dash", "door",
+    "interact", "lateralDash", "leash", "left", "revive", "right", "rockets", "start",
+]);
+// Two 32x6x32 boxes: 1,024 floor blocks plus 620 unique wall blocks each.
+assert.equal(writtenBlocks.size, 3288, "rectangle batching changed the constructed geometry");
+assert.equal(globalThis.onPlayerAttemptChangeBlock(), "preventChange");
 
 globalThis.onPlayerPressedButton("p1", "start");
 for (let i = 0; i < 102; i += 1) {

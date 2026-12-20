@@ -30,6 +30,12 @@ export const CONFIG = {
         } as const,
     },
     estimate: {
+        apiSafety: {
+            // Defensive implementation budgets, not published Bloxd limits.
+            // Keep each structured API argument small enough for the engine.
+            maxClientOptionJsonChars: 1000,
+            maxBlockRectBlocks: 256,
+        },
         world: {
             // A private test world is recommended: these rectangles are replaced.
             arenaMin: vec(1000, 64, 1000),

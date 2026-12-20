@@ -68,6 +68,12 @@
       }
     },
     estimate: {
+      apiSafety: {
+        // Defensive implementation budgets, not published Bloxd limits.
+        // Keep each structured API argument small enough for the engine.
+        maxClientOptionJsonChars: 1e3,
+        maxBlockRectBlocks: 256
+      },
       world: {
         // A private test world is recommended: these rectangles are replaced.
         arenaMin: vec(1e3, 64, 1e3),
@@ -321,6 +327,7 @@
   // bloxd/world.ts
   var WORLD = CONFIG.estimate.world;
   var BLOCKS = CONFIG.verified.blocks;
+  var API_SAFETY = CONFIG.estimate.apiSafety;
   var arenaMax = addVec(WORLD.arenaMin, vec(
     WORLD.arenaSize[0] - 1,
     WORLD.arenaSize[1] - 1,
@@ -343,12 +350,6 @@
   }
   function getArenaMax() {
     return [arenaMax[0], arenaMax[1], arenaMax[2]];
-  }
-  function getLobbyMin() {
-    return [WORLD.lobbyMin[0], WORLD.lobbyMin[1], WORLD.lobbyMin[2]];
-  }
-  function getLobbyMax() {
-    return [lobbyMax[0], lobbyMax[1], lobbyMax[2]];
   }
   function getLobbySpawn() {
     return addVec(WORLD.lobbyMin, WORLD.lobbySpawnOffset);
@@ -380,24 +381,60 @@
   function getStartMeshPosition() {
     return addVec(WORLD.lobbyMin, WORLD.startOffset);
   }
+  function setBlockRectBounded(minimum, maximum, blockName) {
+    const low = [
+      Math.min(minimum[0], maximum[0]),
+      Math.min(minimum[1], maximum[1]),
+      Math.min(minimum[2], maximum[2])
+    ];
+    const high = [
+      Math.max(minimum[0], maximum[0]),
+      Math.max(minimum[1], maximum[1]),
+      Math.max(minimum[2], maximum[2])
+    ];
+    const lengths = [
+      high[0] - low[0] + 1,
+      high[1] - low[1] + 1,
+      high[2] - low[2] + 1
+    ];
+    const volume = lengths[0] * lengths[1] * lengths[2];
+    if (volume <= API_SAFETY.maxBlockRectBlocks) {
+      api.setBlockRect(low, high, blockName);
+      return;
+    }
+    let axis = 0;
+    if (lengths[1] > lengths[axis]) {
+      axis = 1;
+    }
+    if (lengths[2] > lengths[axis]) {
+      axis = 2;
+    }
+    const middle = low[axis] + Math.floor((lengths[axis] - 1) / 2);
+    const firstHigh = [high[0], high[1], high[2]];
+    const secondLow = [low[0], low[1], low[2]];
+    firstHigh[axis] = middle;
+    secondLow[axis] = middle + 1;
+    setBlockRectBounded(low, firstHigh, blockName);
+    setBlockRectBounded(secondLow, high, blockName);
+  }
   function buildProtectedBox(minimum, maximum, floorBlock, wallBlock) {
-    api.setBlockRect(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
-    api.setBlockRect(
+    setBlockRectBounded(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
+    setBlockRectBounded(
       vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
       vec(minimum[0], maximum[1], maximum[2]),
       wallBlock
     );
-    api.setBlockRect(
+    setBlockRectBounded(
       vec(maximum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
       vec(maximum[0], maximum[1], maximum[2]),
       wallBlock
     );
-    api.setBlockRect(
+    setBlockRectBounded(
       vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
       vec(maximum[0], maximum[1], minimum[2]),
       wallBlock
     );
-    api.setBlockRect(
+    setBlockRectBounded(
       vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, maximum[2]),
       vec(maximum[0], maximum[1], maximum[2]),
       wallBlock
@@ -583,6 +620,7 @@
   var RULES = CONFIG.estimate.rules;
   var MOVEMENT = CONFIG.estimate.movement;
   var UI = CONFIG.estimate.ui;
+  var API_SAFETY2 = CONFIG.estimate.apiSafety;
   var uiErrorLogged = false;
   function reportUiError(error) {
     if (uiErrorLogged) {
@@ -605,74 +643,67 @@
       if (isGadgetButton(button.id) && !CONFIG.estimate.gadgets.enabled) {
         continue;
       }
-      let description = button.description || "";
-      if (isGadgetButton(button.id)) {
-        const gadget = CONFIG.estimate.gadgets[button.id];
-        if (typeof gadget === "object" && "cost" in gadget) {
-          description += " \u2014 " + gadget.cost + " practice gems";
-        }
-      }
       buttons.push({
         id: button.id,
         icon: button.icon,
-        keycode: button.keycode,
-        description
+        keycode: button.keycode
       });
     }
     return buttons;
   }
-  function protectRect(playerId, minimum, maximum) {
+  function setClientOptionsSafely(playerId, options) {
+    let serialized = "";
     try {
-      api.setCantChangeBlockRect(playerId, minimum, maximum);
+      serialized = JSON.stringify([playerId, options]) || "";
+    } catch (error) {
+      reportUiError(error);
+      return;
+    }
+    if (serialized.length > API_SAFETY2.maxClientOptionJsonChars) {
+      reportUiError("client options argument skipped: " + serialized.length + " characters");
+      return;
+    }
+    try {
+      api.setClientOptions(playerId, options);
     } catch (error) {
       reportUiError(error);
     }
   }
   function configurePlayer(playerId) {
-    try {
-      api.setClientOptions(playerId, {
-        canChange: false,
-        creative: false,
-        canCraft: false,
-        canPickUpItems: false,
-        fallDamage: false,
-        canAltAction: true,
-        useInventory: false,
-        useFullInventory: false,
-        autoRespawn: true,
-        secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
-        useRespawnButton: true,
-        respawnButtonText: "Return to arena",
-        usePlayAgainButton: false,
-        maxHealth: CONFIG.verified.defaultMaxHealth,
-        speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
-        customButtons: makeButtons(),
-        touchscreenActionButton: UI.touchscreenActionText,
-        lobbyLeaderboardInfo: UI.leaderboard,
-        RightInfoText: "",
-        middleTextUpper: "",
-        crosshairText: ""
-      });
-    } catch (error) {
-      reportUiError(error);
-    }
-    try {
-      api.setClientOptions(playerId, {
-        groundFrictionScale: MOVEMENT.groundFrictionScale,
-        airFrictionScale: MOVEMENT.airFrictionScale,
-        airMomentumConservation: MOVEMENT.airMomentumConservation,
-        jumpAmount: MOVEMENT.jumpAmount
-      });
-    } catch (error) {
-      reportUiError(error);
-    }
+    setClientOptionsSafely(playerId, {
+      canChange: false,
+      creative: false,
+      canCraft: false,
+      canPickUpItems: false,
+      fallDamage: false,
+      canAltAction: true,
+      useInventory: false,
+      useFullInventory: false,
+      autoRespawn: true,
+      secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
+      useRespawnButton: true,
+      respawnButtonText: "Return to arena",
+      usePlayAgainButton: false,
+      maxHealth: CONFIG.verified.defaultMaxHealth,
+      speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
+      touchscreenActionButton: UI.touchscreenActionText,
+      RightInfoText: "",
+      middleTextUpper: "",
+      crosshairText: ""
+    });
+    setClientOptionsSafely(playerId, { customButtons: makeButtons() });
+    setClientOptionsSafely(playerId, { lobbyLeaderboardInfo: UI.leaderboard });
+    setClientOptionsSafely(playerId, {
+      groundFrictionScale: MOVEMENT.groundFrictionScale,
+      airFrictionScale: MOVEMENT.airFrictionScale,
+      airMomentumConservation: MOVEMENT.airMomentumConservation,
+      jumpAmount: MOVEMENT.jumpAmount
+    });
     try {
       api.clearInventory(playerId);
     } catch (error) {
       reportUiError(error);
     }
-    protectRect(playerId, getArenaMin(), getArenaMax());
-    protectRect(playerId, getLobbyMin(), getLobbyMax());
   }
   function updateLeaderboardRow(player) {
     try {
