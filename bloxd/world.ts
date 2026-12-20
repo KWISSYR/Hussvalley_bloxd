@@ -5,6 +5,7 @@ import type { EntityId, Phase, Vec3 } from "./types";
 
 const WORLD = CONFIG.estimate.world;
 const BLOCKS = CONFIG.verified.blocks;
+const API_SAFETY = CONFIG.estimate.apiSafety;
 
 const arenaMax = addVec(WORLD.arenaMin, vec(
     WORLD.arenaSize[0] - 1,
@@ -78,24 +79,65 @@ export function getStartMeshPosition(): Vec3 {
     return addVec(WORLD.lobbyMin, WORLD.startOffset);
 }
 
+function setBlockRectBounded(minimum: Vec3, maximum: Vec3, blockName: BlockName): void {
+    const low: Vec3 = [
+        Math.min(minimum[0], maximum[0]),
+        Math.min(minimum[1], maximum[1]),
+        Math.min(minimum[2], maximum[2]),
+    ];
+    const high: Vec3 = [
+        Math.max(minimum[0], maximum[0]),
+        Math.max(minimum[1], maximum[1]),
+        Math.max(minimum[2], maximum[2]),
+    ];
+    const lengths: Vec3 = [
+        high[0] - low[0] + 1,
+        high[1] - low[1] + 1,
+        high[2] - low[2] + 1,
+    ];
+    const volume = lengths[0] * lengths[1] * lengths[2];
+    if (volume <= API_SAFETY.maxBlockRectBlocks) {
+        api.setBlockRect(low, high, blockName);
+        return;
+    }
+
+    // Split the longest axis until every individual API write is bounded.
+    // Inclusive endpoints make the two halves tile the original rectangle
+    // exactly, including when a rectangle is only one block thick.
+    let axis = 0;
+    if (lengths[1] > lengths[axis]) {
+        axis = 1;
+    }
+    if (lengths[2] > lengths[axis]) {
+        axis = 2;
+    }
+    const middle = low[axis] + Math.floor((lengths[axis] - 1) / 2);
+    const firstHigh: Vec3 = [high[0], high[1], high[2]];
+    const secondLow: Vec3 = [low[0], low[1], low[2]];
+    firstHigh[axis] = middle;
+    secondLow[axis] = middle + 1;
+    setBlockRectBounded(low, firstHigh, blockName);
+    setBlockRectBounded(secondLow, high, blockName);
+}
+
 function buildProtectedBox(minimum: Vec3, maximum: Vec3, floorBlock: BlockName, wallBlock: BlockName): void {
-    api.setBlockRect(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
-    api.setBlockRect(
+    setBlockRectBounded(minimum, vec(maximum[0], minimum[1], maximum[2]), floorBlock);
+    setBlockRectBounded(
         vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
         vec(minimum[0], maximum[1], maximum[2]),
         wallBlock,
     );
-    api.setBlockRect(
+    setBlockRectBounded(
         vec(maximum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
         vec(maximum[0], maximum[1], maximum[2]),
         wallBlock,
     );
-    api.setBlockRect(
+    setBlockRectBounded(
         vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, minimum[2]),
         vec(maximum[0], maximum[1], minimum[2]),
         wallBlock,
     );
-    api.setBlockRect(
+    setBlockRectBounded(
         vec(minimum[0], minimum[1] + WORLD.wallBaseOffset, maximum[2]),
         vec(maximum[0], maximum[1], maximum[2]),
         wallBlock,

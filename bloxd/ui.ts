@@ -1,16 +1,12 @@
 import { CONFIG } from "./config";
 import { formatTime } from "./math";
-import {
-    getArenaMax,
-    getArenaMin,
-    getLobbyMax,
-    getLobbyMin,
-} from "./world";
-import type { CustomButton, Phase, PlayerId, PlayerState, Vec3 } from "./types";
+import type { CustomButton, Phase, PlayerId, PlayerState } from "./types";
 
 const RULES = CONFIG.estimate.rules;
 const MOVEMENT = CONFIG.estimate.movement;
 const UI = CONFIG.estimate.ui;
+const API_SAFETY = CONFIG.estimate.apiSafety;
+type ClientOptionsPayload = Parameters<typeof api.setClientOptions>[1];
 let uiErrorLogged = false;
 
 function reportUiError(error: unknown): void {
@@ -37,76 +33,78 @@ function makeButtons(): CustomButton[] {
         if (isGadgetButton(button.id) && !CONFIG.estimate.gadgets.enabled) {
             continue;
         }
-        let description = button.description || "";
-        if (isGadgetButton(button.id)) {
-            const gadget = CONFIG.estimate.gadgets[button.id as keyof typeof CONFIG.estimate.gadgets];
-            if (typeof gadget === "object" && "cost" in gadget) {
-                description += " — " + gadget.cost + " practice gems";
-            }
-        }
+        // Descriptions make this array grow beyond a safe engine argument.
+        // Keep the full control guide in config.ts/README instead of sending it
+        // as button tooltips on every player join.
         buttons.push({
             id: button.id,
             icon: button.icon,
             keycode: button.keycode,
-            description,
         });
     }
     return buttons;
 }
 
-function protectRect(playerId: PlayerId, minimum: Vec3, maximum: Vec3): void {
+function setClientOptionsSafely(playerId: PlayerId, options: ClientOptionsPayload): void {
+    let serialized = "";
     try {
-        api.setCantChangeBlockRect(playerId, minimum, maximum);
+        serialized = JSON.stringify([playerId, options]) || "";
+    } catch (error) {
+        reportUiError(error);
+        return;
+    }
+    // This is a defensive implementation budget, not a claimed official limit.
+    // Refuse an unexpectedly large payload before the engine can abort init.
+    if (serialized.length > API_SAFETY.maxClientOptionJsonChars) {
+        reportUiError("client options argument skipped: " + serialized.length + " characters");
+        return;
+    }
+    try {
+        api.setClientOptions(playerId, options);
     } catch (error) {
         reportUiError(error);
     }
 }
 
 export function configurePlayer(playerId: PlayerId): void {
-    try {
-        api.setClientOptions(playerId, {
-            canChange: false,
-            creative: false,
-            canCraft: false,
-            canPickUpItems: false,
-            fallDamage: false,
-            canAltAction: true,
-            useInventory: false,
-            useFullInventory: false,
-            autoRespawn: true,
-            secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
-            useRespawnButton: true,
-            respawnButtonText: "Return to arena",
-            usePlayAgainButton: false,
-            maxHealth: CONFIG.verified.defaultMaxHealth,
-            speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
-            customButtons: makeButtons(),
-            touchscreenActionButton: UI.touchscreenActionText,
-            lobbyLeaderboardInfo: UI.leaderboard,
-            RightInfoText: "",
-            middleTextUpper: "",
-            crosshairText: "",
-        });
-    } catch (error) {
-        reportUiError(error);
-    }
-    try {
-        api.setClientOptions(playerId, {
-            groundFrictionScale: MOVEMENT.groundFrictionScale,
-            airFrictionScale: MOVEMENT.airFrictionScale,
-            airMomentumConservation: MOVEMENT.airMomentumConservation,
-            jumpAmount: MOVEMENT.jumpAmount,
-        });
-    } catch (error) {
-        reportUiError(error);
-    }
+    // Send partial option objects separately so no single argument contains
+    // the buttons, leaderboard schema, and base options together.
+    setClientOptionsSafely(playerId, {
+        canChange: false,
+        creative: false,
+        canCraft: false,
+        canPickUpItems: false,
+        fallDamage: false,
+        canAltAction: true,
+        useInventory: false,
+        useFullInventory: false,
+        autoRespawn: true,
+        secsToRespawn: CONFIG.estimate.persistence.respawnSeconds,
+        useRespawnButton: true,
+        respawnButtonText: "Return to arena",
+        usePlayAgainButton: false,
+        maxHealth: CONFIG.verified.defaultMaxHealth,
+        speedMultiplier: CONFIG.verified.defaultSpeedMultiplier,
+        touchscreenActionButton: UI.touchscreenActionText,
+        RightInfoText: "",
+        middleTextUpper: "",
+        crosshairText: "",
+    });
+    setClientOptionsSafely(playerId, { customButtons: makeButtons() });
+    setClientOptionsSafely(playerId, { lobbyLeaderboardInfo: UI.leaderboard });
+    setClientOptionsSafely(playerId, {
+        groundFrictionScale: MOVEMENT.groundFrictionScale,
+        airFrictionScale: MOVEMENT.airFrictionScale,
+        airMomentumConservation: MOVEMENT.airMomentumConservation,
+        jumpAmount: MOVEMENT.jumpAmount,
+    });
     try {
         api.clearInventory(playerId);
     } catch (error) {
         reportUiError(error);
     }
-    protectRect(playerId, getArenaMin(), getArenaMax());
-    protectRect(playerId, getLobbyMin(), getLobbyMax());
+    // Protection is enforced by the global attempt-change callbacks in
+    // index.ts/game.ts. Do not register large per-player protection zones here.
 }
 
 export function updateLeaderboardRow(player: PlayerState): void {

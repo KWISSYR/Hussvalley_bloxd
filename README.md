@@ -40,6 +40,12 @@ Use a private test world and back up any existing blocks first. World constructi
 - With two or three players, **H** starts the five-second countdown. Automatic start uses a ten-second lobby delay when enabled in `config.ts`.
 - Test both the multi-file and standalone forms in the actual Bloxd client before publishing. The local mocks are not proof of client compatibility.
 
+### Startup argument hardening
+
+Initialization now avoids two risky API shapes: the combined client-options payload is split into small groups, and large block rectangles are recursively divided into writes of at most 256 blocks. The full `[playerId, options]` argument list is checked against a defensive 1,000-character budget before `setClientOptions` is called. These are implementation safeguards, **not documented Bloxd limits**.
+
+The custom-button payload contains only `id`, `icon`, and `keycode`; the longer descriptions remain in `config.ts` and this guide instead of being sent as button tooltips. Large per-player `setCantChangeBlockRect` registrations are no longer used. The supplied startup screenshot did not include a stack trace, so the exact original failing argument remains unconfirmed. If the error persists, capture the Details/stack trace and test the standalone file separately in a private world.
+
 ## Implemented classic-style rules
 
 These are the rules implemented by this repository, not claims about unpublished official Huss Valley rules.
@@ -69,6 +75,8 @@ The per-Runner win rule and role-swap conversion are explicit implementation cho
 | Touchscreen action button | Revive request | Requires the `touchscreenActionButton` client option, which is set by the code. |
 | **H** | Start or request a round | Also usable through the start mesh's alt action. |
 | **1–7** | Practice gadgets | Costs, durations, and cooldowns are estimates in `config.ts`. |
+
+The button tooltips are intentionally compact to keep the startup API argument small. The complete control guide is above and in `showShopGuide`; no control callback was removed.
 
 ### Alt limitation
 
@@ -124,9 +132,9 @@ The initial construction writes:
 - Arena rectangle `[1000,64,1000]` through `[1031,69,1031]`.
 - Lobby rectangle `[1040,64,1000]` through `[1071,69,1031]`.
 
-Each rectangle receives a floor and four walls. There is no ceiling. The code checks the four corners for `Unloaded` chunks before construction and retries on later ticks. Players are placed after the world is ready.
+Each rectangle receives a floor and four walls. There is no ceiling. The code checks the four corners for `Unloaded` chunks before construction and retries on later ticks. Players are placed after the world is ready. Rectangle construction is split into bounded writes so a large floor is not sent as one 1,024-block API operation.
 
-Player block changes are disabled with `canChange: false`, protected rectangles, and an `onPlayerAttemptChangeBlock` prevention callback. `onWorldAttemptChangeBlock` also prevents non-null player-initiated changes inside the protected rectangles; null-initiated game-code changes are allowed so construction and owner tools can work. Test prevention in the client because some client-predicted actions may not be cancellable perfectly.
+Player block changes are disabled with `canChange: false` and the global `onPlayerAttemptChangeBlock` prevention callback. `onWorldAttemptChangeBlock` also prevents non-null player-initiated changes inside the protected rectangles; null-initiated game-code changes are allowed so construction and owner tools can work. The coordinate checks and callbacks are the protection mechanism; large per-player protection rectangles are not registered. Test prevention in the client because some client-predicted actions may not be cancellable perfectly.
 
 **Back up the world before loading this code.** The map coordinates are intentionally separate from the lobby but are still destructive rectangle writes.
 
@@ -154,12 +162,12 @@ The implementation uses the following documented APIs. “Guarded” means an op
 | `getPlayerIds`, `getEntityName`, `getPosition`, `setPosition` | Player discovery, names, spawns, movement checks | Position/name reads are guarded; teleport failures are logged and state continues. |
 | `getPlayerFacingInfo`, `getVelocity`, `setVelocity` | Camera direction, dash, brake, pushes | Facing fallback and velocity error handling are present. |
 | `getPlayerDbValue`, `setPlayerDbValue`, `getVariation` | Persistent stats | Reads/writes are guarded; numeric strings are accepted; variation is in the key. |
-| `setClientOptions`, `setClientOption` | Movement, inventory restrictions, HUD, buttons, leaderboard schema | UI setup is guarded; if UI options fail, core round logic continues. |
-| `clearInventory`, `setCantChangeBlockRect` | Remove inventory and protect rectangles | Each is guarded. |
+| `setClientOptions`, `setClientOption` | Movement, inventory restrictions, HUD, buttons, leaderboard schema | Options are split and size-checked during setup; individual UI calls are guarded. If UI options fail, core round logic continues. |
+| `clearInventory` | Remove inventory | The call is guarded. |
 | `setHealth`, `setPlayerPose` | Health setup and downed/standing feedback | Failures are logged; poses are optional feedback. |
 | `setTargetedPlayerSettingForEveryone` | Opacity, name colour, leaderboard rows, mesh interaction settings | UI/mesh settings are guarded; cloak is translucency, not guaranteed invisibility. |
 | `getBlock`, `getBlockSolidity` | Chunk readiness and door destination clearance | Unloaded chunks delay construction; unclear destinations reject the door purchase. |
-| `setBlockRect`, `setMaxPlayers` | Arena/lobby construction and matchmaking limits | Construction retries after errors; matchmaking-limit failure is logged. |
+| `setBlockRect`, `setMaxPlayers` | Arena/lobby construction and matchmaking limits | Rectangle writes are split to at most 256 blocks; construction retries after errors and matchmaking-limit failure is logged. |
 | `attemptCreateMeshEntity`, `updateMeshEntity`, `deleteMeshEntity` | Checkpoint/start/shop meshes | Creation/update/delete failures are logged; gameplay continues without those visuals. |
 | `broadcastSound` | Airhorn `carHorn` | Sound failure is caught and does not undo the gadget effect. |
 | `sendMessage`, `api.log` | Instructions and diagnostics | Message/UI errors are guarded; logging is best effort. |
@@ -199,7 +207,7 @@ Additional callback behavior:
 
 Perform these tests in a private world with at least two players. Record the Bloxd client version and any Console errors.
 
-1. **Load and construction:** load each delivery form separately. Confirm no import/runtime errors, the two rectangles, and five requested meshes. Wait for unloaded chunks and confirm construction appears later.
+1. **Load and construction:** load each delivery form separately. Confirm the previous `init` / `Argument too large` error no longer appears, with no import/runtime errors, the two rectangles, and five requested meshes. Wait for unloaded chunks and confirm construction appears later. If it persists, capture the Details/stack trace before changing the defensive budgets.
 2. **Minimum players:** with one player, wait through the lobby delay and press H. Confirm no round starts and the requester sees the minimum-player message.
 3. **Round start:** with two and three players, press H and also test automatic start. Confirm one Chaser, the other players as Runners, correct spawns, and the countdown.
 4. **Momentum and stop:** move and release a movement key to observe coasting under the estimated tuning. Press X and confirm horizontal velocity stops while vertical velocity is preserved. Test Q separately.
@@ -226,8 +234,9 @@ Perform these tests in a private world with at least two players. Record the Blo
 
 - Strict TypeScript checking passed against copied third-party Bloxd declarations with `skipLibCheck`; this is not an official runtime compatibility proof.
 - The TypeScript entry bundled successfully with esbuild.
-- Sixteen mocked gameplay scenario groups passed during development, covering chunk retry, persistence parsing, tagged-lap invalidation, clean-lap wins, conversion, Chaser replacement, movement, gadgets, sound/UI/mesh fallbacks, protection, attack tagging, lateral dash, E revive, and time-limit results. After the final leaderboard and immunity/time-limit edge-case edits, strict TypeScript and the delivered standalone smoke test were rerun successfully.
-- `node tests/standalone-smoke.cjs` passes against the delivered standalone file: 15 callbacks registered, 10 block-rectangle writes, five mesh requests, and leave-save behavior verified.
+- Sixteen mocked gameplay scenario groups passed during earlier development, covering chunk retry, persistence parsing, tagged-lap invalidation, clean-lap wins, conversion, Chaser replacement, movement, gadgets, sound/UI/mesh fallbacks, protection, attack tagging, lateral dash, E revive, and time-limit results. The current startup-hardening revision was additionally checked with strict TypeScript, esbuild, the delivered standalone smoke test, and a no-player mocked initialization check.
+- `node tests/standalone-smoke.cjs` passes against the delivered standalone file: 15 callbacks registered, 16 bounded block-rectangle writes, five mesh requests, all 3,288 unique protected-box blocks preserved, compact client-option arguments, no large protection-rectangle registrations, and leave-save behavior verified.
+- The smoke test was also run against the pre-fix bundle and failed as expected, reporting the old 2,437-character client-options arguments and two 1,024-block floor writes.
 - `node --check standalone/HussValley.classic.js` passes, and the bundle contains no Node/browser/network/storage API references.
 - **No live Bloxd import or in-game runtime validation has been performed.** Complete the manual plan above before calling the implementation client-verified.
 
